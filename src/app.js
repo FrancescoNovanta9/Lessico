@@ -5,6 +5,14 @@ const MAXT = 5, PROMOTE_DAYS = 14, MONTHLY = 30, H = 36e5, DAY = 864e5;
 const DEF_CATS = ['Emozioni', 'Filosofia', 'Politica', 'Folklore'];
 const FILE = 'lessico.json', BAK = 'lessico.bak.json', ICON = 'ic_stat_lessico', ICOL = '#C3112E';
 const $ = (s, r = document) => r.querySelector(s);
+const TYPES = { short: 'testo breve', long: 'testo lungo', list: 'elenco' };
+{ const st = document.createElement('style'); st.textContent = `
+.ctxc{border:1.5px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px;display:grid;gap:8px}
+.ctxh{display:flex;gap:6px}.ctxc textarea.field{min-height:60px}
+.xf{margin-top:14px;padding-top:10px;border-top:1px dashed var(--line)}.xf p{margin:4px 0}
+.fieldrow{flex-wrap:wrap}.fieldrow>span{flex:1 1 100%}.catrow small{color:var(--mute);font-weight:500}
+.toggle.sm{font-weight:500;font-size:15px;min-height:40px;margin-right:auto}
+.dbox select{width:100%;margin-bottom:14px}`; document.head.appendChild(st); }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad = n => String(n).padStart(2, '0');
 const dstr = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -21,7 +29,8 @@ const FS = P.Filesystem, DATA = P.Directory.Data, CACHE = P.Directory.Cache, UTF
 
 let words = new Map(), meta = defMeta(), base = '', loaded = false;
 const ui = { tab: 'oggi', scope: 'raccolta', cat: '', q: '', mode: 'parole', rev: new Set(), open: null, openName: '', extra: new Set(), review: null };
-function defMeta() { return { cats: [...DEF_CATS], days: [], notif: { on: true, h: 19, m: 0 }, ret: 0.9, bak: '' }; }
+function defMeta() { return { cats: [...DEF_CATS], days: [], notif: { on: true, h: 19, m: 0 }, ret: 0.9, bak: '', fields: [{ id: 'etym', name: 'Etimologia', type: 'long', back: true }], ctxBack: true }; }
+const validField = f => f && typeof f.id === 'string' && /^[\w-]{1,40}$/.test(f.id) && typeof f.name === 'string' && ['short', 'long', 'list'].includes(f.type);
 
 /* ---------- helpers ---------- */
 const all = () => [...words.values()];
@@ -30,6 +39,10 @@ const active = w => (w.status === 'allenamento' || w.status === 'allenata') && w
 const ready = w => !!((w.def || '').trim() && (w.ex || []).some(e => (e || '').trim()));
 const dueList = () => all().filter(w => active(w) && w.fs.due <= Date.now());
 const laterToday = () => all().filter(w => active(w) && w.fs.due > Date.now() && w.fs.due < endOfToday()).sort((a, b) => a.fs.due - b.fs.due);
+const cfList = v => Array.isArray(v) ? v.map(String) : (v ? [String(v)] : []);
+const cfText = v => Array.isArray(v) ? v.join('\n') : (typeof v === 'string' ? v : '');
+function cfHas(w, f) { if (ui.extra.has('cf:' + f.id)) return true; return cfList((w.cf || {})[f.id]).some(x => x.trim()); }
+const extraText = w => [...Object.values(w.cf || {}).flatMap(cfList), ...(w.ctx || []).flatMap(c => [c.a, c.s, c.f])].filter(Boolean).join(' ');
 const usedToday = w => (w.uses || []).some(u => u.d === today());
 function maskRe(word) {
   const parts = String(word || '').trim().split(/\s+/).filter(Boolean).map(p => {
@@ -87,6 +100,8 @@ function migrate(w) {
   if ((w.status === 'allenamento' || w.status === 'allenata') && (!w.fs || typeof w.fs.due !== 'number')) w.fs = newCard(Date.now());
   delete w.step; delete w.due;
   w.ex = Array.isArray(w.ex) ? w.ex : []; w.cats = Array.isArray(w.cats) ? w.cats : [];
+  w.cf = (w.cf && typeof w.cf === 'object' && !Array.isArray(w.cf)) ? w.cf : {};
+  w.ctx = Array.isArray(w.ctx) ? w.ctx.filter(c => c && typeof c === 'object') : [];
   return w;
 }
 function applyData(d) {
@@ -96,6 +111,8 @@ function applyData(d) {
   meta = { ...defMeta(), ...m, notif: { ...defMeta().notif, ...(m.notif || {}) } };
   if (!Array.isArray(meta.cats)) meta.cats = [...DEF_CATS];
   if (!Array.isArray(meta.days)) meta.days = [];
+  meta.fields = Array.isArray(meta.fields) ? meta.fields.filter(validField) : defMeta().fields;
+  if (typeof meta.ctxBack !== 'boolean') meta.ctxBack = true;
 }
 async function load() {
   try { base = (await FS.getUri({ path: '', directory: DATA })).uri; } catch (e) { base = ''; }
@@ -212,7 +229,7 @@ function vOggi() {
 function filtered() {
   const q = norm(ui.q);
   return all().filter(w => (ui.scope === 'tutte' || w.status === 'raccolta') && (!ui.cat || (w.cats || []).includes(ui.cat))
-    && (!q || norm(w.w).includes(q) || (ui.mode === 'definizioni' && norm(w.def).includes(q)))).sort((a, b) => coll.compare(a.w || '', b.w || ''));
+    && (!q || norm(w.w).includes(q) || norm(w.def).includes(q) || norm(extraText(w)).includes(q))).sort((a, b) => coll.compare(a.w || '', b.w || ''));
 }
 const tagName = { raccolta: 'Raccolta', allenamento: 'In allenamento', allenata: 'Allenata' };
 const initial = w => (norm(w.w)[0] || '#').toUpperCase().replace(/[^A-Z]/, '#');
@@ -238,7 +255,7 @@ function vRaccolta() {
   const cnt = c => b.filter(w => (w.cats || []).includes(c)).length;
   return `<form class="add" id="addf"><input id="addi" placeholder="Nuova parola" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" aria-label="Nuova parola"><button class="btn primary">Aggiungi</button></form>
   <div class="filters">
-    <input type="search" id="q" placeholder="Cerca nella raccolta" value="${esc(ui.q)}" aria-label="Cerca">
+    <input type="search" id="q" placeholder="Cerca parole, definizioni, campi" value="${esc(ui.q)}" aria-label="Cerca">
     <div class="segrow">
       <div class="seg" role="group" aria-label="Quali parole"><button data-act="scope" data-v="raccolta" aria-pressed="${ui.scope === 'raccolta'}">Raccolta</button><button data-act="scope" data-v="tutte" aria-pressed="${ui.scope === 'tutte'}">Tutte</button></div>
       <div class="seg" role="group" aria-label="Vista"><button data-act="mode" data-v="parole" aria-pressed="${ui.mode === 'parole'}">Parole</button><button data-act="mode" data-v="definizioni" aria-pressed="${ui.mode === 'definizioni'}">Definizioni</button></div>
@@ -273,8 +290,11 @@ function openSheet(id) {
 function closeSheet() {
   const w = words.get(ui.open);
   if (w && !(w.w || '').trim()) { w.w = ui.openName; save(); }
-  if (w) { const ex = (w.ex || []).filter(e => (e || '').trim()), ln = (w.links || []).filter(l => (l || '').trim());
-    if (ex.length !== (w.ex || []).length || ln.length !== (w.links || []).length) { w.ex = ex; w.links = ln; save(); } }
+  if (w) { const before = JSON.stringify(w);
+    w.ex = (w.ex || []).filter(e => (e || '').trim()); w.links = (w.links || []).filter(l => (l || '').trim());
+    w.ctx = (w.ctx || []).filter(c => [c.a, c.s, c.f].some(x => (x || '').trim()));
+    const cf = {}; for (const [k, v] of Object.entries(w.cf || {})) { if (Array.isArray(v)) { const l = v.filter(x => (x || '').trim()); if (l.length) cf[k] = l; } else if ((v || '').trim()) cf[k] = v; }
+    w.cf = cf; if (JSON.stringify(w) !== before) save(); }
   ui.open = null; $('#sheet').hidden = true; render();
 }
 function has(w, f) { if (ui.extra.has(f)) return true; const v = w[f]; return Array.isArray(v) ? v.length > 0 : f === 'img' ? !!v : !!(v && String(v).trim()); }
@@ -287,7 +307,8 @@ function renderSheet() {
   if (w.status === 'raccolta') act = `<button class="btn primary" data-act="train" data-id="${esc(w.id)}" ${ready(w) ? '' : 'aria-disabled="true"'}>Metti in allenamento</button>`;
   else if (w.status === 'allenamento') act = `<button class="btn" data-act="used" data-id="${esc(w.id)}">L'ho usata</button><button class="btn" data-act="toraccolta">Rimetti in raccolta</button>`;
   else act = `<button class="btn" data-act="used" data-id="${esc(w.id)}">L'ho usata</button><button class="btn" data-act="retrain">Riporta in allenamento</button>`;
-  const opt = [['when', 'Quando la userei'], ['syn', 'Sinonimi'], ['ant', 'Contrari'], ['links', 'Link'], ['img', 'Immagine']].filter(([f]) => !has(w, f));
+  const opt = [['when', 'Quando la userei'], ['syn', 'Sinonimi'], ['ant', 'Contrari'], ['ctx', 'Contesti d\'uso'], ['links', 'Link'], ['img', 'Immagine']].filter(([f]) => !has(w, f))
+    .concat(meta.fields.filter(f => !cfHas(w, f)).map(f => ['cf:' + f.id, f.name]));
   const src = imgSrc(w.img);
   s.innerHTML = `<div class="ovbar"><button class="link" data-act="close">‹ Chiudi</button><span class="t" id="sst">Le modifiche si salvano da sole</span></div>
   <div class="ovin">
@@ -305,17 +326,51 @@ function renderSheet() {
     ${has(w, 'when') ? `<div class="sec"><label class="k" for="f-when">Quando la userei</label><textarea class="field" id="f-when" data-f="when" rows="2" placeholder="In quale situazione mi serve?">${esc(w.when || '')}</textarea></div>` : ''}
     ${has(w, 'syn') ? `<div class="sec"><label class="k" for="f-syn">Sinonimi</label><input class="field" id="f-syn" data-f="syn" value="${esc(w.syn || '')}"></div>` : ''}
     ${has(w, 'ant') ? `<div class="sec"><label class="k" for="f-ant">Contrari</label><input class="field" id="f-ant" data-f="ant" value="${esc(w.ant || '')}"></div>` : ''}
+    ${has(w, 'ctx') ? ctxHTML(w) : ''}
+    ${meta.fields.map(f => cfHas(w, f) ? cfHTML(w, f) : '').join('')}
     <div class="sec"><span class="k">Categorie</span><div class="chips wrap">${meta.cats.map(c => `<button class="chip" data-act="tcat" data-c="${esc(c)}" aria-pressed="${(w.cats || []).includes(c)}">${esc(c)}</button>`).join('')}<button class="chip" data-act="newcat" style="border-style:dashed">+ Nuova</button></div></div>
     ${has(w, 'links') ? `<div class="sec"><span class="k">Link</span>${((w.links && w.links.length) ? w.links : ['']).map((l, i) => `<div class="exrow"><input class="field" type="url" data-link="${i}" value="${esc(l)}" placeholder="https://…" aria-label="Link ${i + 1}">${/^https:\/\//i.test(l) ? `<a class="ext" href="${esc(l)}" aria-label="Apri link">↗</a>` : ''}<button class="x" data-act="rmlink" data-i="${i}" aria-label="Togli link">×</button></div>`).join('')}<button class="link" data-act="addlink">+ Aggiungi link</button></div>` : ''}
     ${has(w, 'img') ? `<div class="sec imgbox"><span class="k">Immagine</span>${src ? `<img src="${esc(src)}" alt="Immagine per ${esc(w.w)}">` : ''}
       <span class="btn filebtn">${src ? 'Cambia immagine' : 'Scegli immagine'}<input type="file" accept="image/*" id="imgin" aria-label="Scegli immagine"></span>
       ${src ? '<button class="link" data-act="rmimg" style="margin-left:12px">Rimuovi</button>' : ''}</div>` : ''}
     ${(w.uses || []).length ? `<div class="sec"><span class="k">Usi reali (${w.uses.length})</span><ul class="uses">${w.uses.slice().reverse().map(u => `<li><time>${esc(fmtDate(u.d))}</time>${esc(u.n || '')}</li>`).join('')}</ul></div>` : ''}
-    ${opt.length ? `<div class="addrow">${opt.map(([f, l]) => `<button class="chip" data-act="addf" data-f="${f}">+ ${l}</button>`).join('')}</div>` : ''}
+    ${opt.length ? `<div class="addrow">${opt.map(([f, l]) => `<button class="chip" data-act="addf" data-f="${esc(f)}">+ ${esc(l)}</button>`).join('')}</div>` : ''}
     <div class="dangerz"><button class="btn danger" data-act="del">Elimina parola</button></div>
   </div>`;
   s.scrollTop = st;
   const fi = $('#imgin'); if (fi) fi.onchange = () => { if (fi.files[0]) setImage(fi.files[0], w); };
+}
+function ctxHTML(w) {
+  const list = (w.ctx && w.ctx.length) ? w.ctx : [{}];
+  return `<div class="sec"><span class="k">Contesti d'uso</span>${list.map((c, i) => `<div class="ctxc"><div class="ctxh"><input class="field" data-ctx="${i}" data-k="a" value="${esc(c.a || '')}" placeholder="Ambito: politica, letterario, ironico…" aria-label="Ambito ${i + 1}"><button class="x" data-act="rmctx" data-i="${i}" aria-label="Togli contesto">×</button></div>
+    <textarea class="field" data-ctx="${i}" data-k="s" rows="2" placeholder="In che accezione si usa qui" aria-label="Accezione ${i + 1}">${esc(c.s || '')}</textarea>
+    <textarea class="field" data-ctx="${i}" data-k="f" rows="2" placeholder="Frase d'esempio (facoltativa)" aria-label="Frase ${i + 1}">${esc(c.f || '')}</textarea></div>`).join('')}
+    <button class="link" data-act="addctx">+ Aggiungi contesto</button></div>`;
+}
+function cfHTML(w, f) {
+  const v = (w.cf || {})[f.id], id = 'cf-' + f.id;
+  if (f.type === 'list') {
+    const l = cfList(v).length ? cfList(v) : [''];
+    return `<div class="sec"><span class="k">${esc(f.name)}</span>${l.map((x, i) => `<div class="exrow"><input class="field" data-cfl="${esc(f.id)}" data-i="${i}" value="${esc(x)}" aria-label="${esc(f.name)} ${i + 1}">${l.length > 1 || x ? `<button class="x" data-act="rmcfl" data-c="${esc(f.id)}" data-i="${i}" aria-label="Togli">×</button>` : ''}</div>`).join('')}
+      <button class="link" data-act="addcfl" data-c="${esc(f.id)}">+ Aggiungi</button></div>`;
+  }
+  const t = cfText(v);
+  return `<div class="sec"><label class="k" for="${esc(id)}">${esc(f.name)}</label>${f.type === 'long'
+    ? `<textarea class="field" id="${esc(id)}" data-cf="${esc(f.id)}" rows="3">${esc(t)}</textarea>`
+    : `<input class="field" id="${esc(id)}" data-cf="${esc(f.id)}" value="${esc(t)}">`}</div>`;
+}
+function backExtras(w) {
+  let h = '';
+  for (const f of meta.fields) {
+    if (!f.back) continue;
+    const items = cfList((w.cf || {})[f.id]).filter(x => x.trim());
+    if (items.length) h += `<div class="xf"><p class="k">${esc(f.name)}</p>${items.map(x => `<p>${esc(x)}</p>`).join('')}</div>`;
+  }
+  if (meta.ctxBack) {
+    const cs = (w.ctx || []).filter(c => [c.a, c.s, c.f].some(x => (x || '').trim()));
+    if (cs.length) h += `<div class="xf"><p class="k">Contesti d'uso</p>${cs.map(c => `<p>${c.a ? `<b>${esc(c.a)}</b>` : ''}${c.a && c.s ? ' · ' : ''}${esc(c.s || '')}${c.f ? `<br><i>«${esc(c.f)}»</i>` : ''}</p>`).join('')}</div>`;
+  }
+  return h;
 }
 function shrink(file, max, q) { return new Promise((res, rej) => { const img = new Image(), u = URL.createObjectURL(file);
   img.onload = () => { const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
@@ -348,7 +403,7 @@ function renderReview() {
     <p class="def">${maskHTML(w.def, w.w)}</p>
     ${w.when ? `<p class="when">Quando: ${maskHTML(w.when, w.w)}</p>` : ''}
     ${src ? `<img src="${esc(src)}" alt="">` : ''}
-    ${r.shown ? `<p class="ans">${esc(w.w)}</p>${ex.map(e => `<p class="ex">«${esc(e)}»</p>`).join('')}` : (ex[0] ? `<p class="ex">«${maskHTML(ex[0], w.w)}»</p>` : '')}
+    ${r.shown ? `<p class="ans">${esc(w.w)}</p>${ex.map(e => `<p class="ex">«${esc(e)}»</p>`).join('')}${backExtras(w)}` : (ex[0] ? `<p class="ex">«${maskHTML(ex[0], w.w)}»</p>` : '')}
   </div>
   ${r.shown ? `<div class="rate">${oc.map((o, i) => `<button class="btn${i === 2 ? ' primary' : ''}" data-act="rate" data-v="${i + 1}">${lab[i]}<small>${esc(fmtDelta(o, now))}</small></button>`).join('')}</div>`
     : '<div class="rate one"><button class="btn primary" data-act="show">Mostra la parola</button></div>'}
@@ -370,6 +425,12 @@ async function renderMore() {
   <h3>Ripasso</h3>
   <p class="row"><label for="ret">Quanto vuoi ricordare</label>
   <select class="field small" id="ret">${[[0.85, '85% · meno ripassi'], [0.9, '90% · consigliato'], [0.95, '95% · più ripassi']].map(([v, l]) => `<option value="${v}" ${meta.ret === v ? 'selected' : ''}>${l}</option>`).join('')}</select></p>
+  <h3>Campi della scheda</h3><p class="lede">Compaiono tra i «+» di ogni parola. «Nel ripasso» li mostra dopo aver girato la carta.</p>
+  <ul class="list">
+    <li class="catrow fieldrow"><span>Contesti d'uso <small>· ambito, accezione, frase</small></span><label class="toggle sm"><input type="checkbox" id="ctxb" ${meta.ctxBack ? 'checked' : ''}> Nel ripasso</label></li>
+    ${meta.fields.map((f, i) => `<li class="catrow fieldrow"><span>${esc(f.name)} <small>· ${TYPES[f.type]}</small></span><label class="toggle sm"><input type="checkbox" data-fback="${i}" ${f.back ? 'checked' : ''}> Nel ripasso</label><button class="link" data-act="rnfield" data-i="${i}">Rinomina</button><button class="link" data-act="rmfield" data-i="${i}">Elimina</button></li>`).join('')}
+  </ul>
+  <p><button class="btn" data-act="newfield">+ Nuovo campo</button></p>
   <h3>Importa il tuo elenco</h3><p class="lede">Incolla una parola per riga. Puoi scrivere anche <i>parola: definizione</i>. Le doppie vengono saltate.</p>
   <textarea class="field" id="imp" rows="6" placeholder="tergiversare&#10;ineffabile: che non si può esprimere a parole"></textarea>
   <p><button class="btn primary" data-act="import">Aggiungi alla raccolta</button></p>
@@ -386,19 +447,22 @@ async function renderMore() {
   $('#non').onchange = e => { meta.notif.on = e.target.checked; save(); };
   $('#nhour').onchange = e => { const [h, mi] = String(e.target.value || '19:00').split(':').map(Number); if (!isNaN(h)) { meta.notif.h = h; meta.notif.m = mi || 0; save(); toast('Promemoria alle ' + pad(h) + ':' + pad(mi || 0)); } };
   $('#ret').onchange = e => { meta.ret = Number(e.target.value); save(); };
+  $('#ctxb').onchange = e => { meta.ctxBack = e.target.checked; save(); };
+  m.querySelectorAll('[data-fback]').forEach(cb => { cb.onchange = () => { const f = meta.fields[+cb.dataset.fback]; if (f) { f.back = cb.checked; save(); } }; });
 }
 function parseLines(t) {
   return t.split(/\r?\n/).map(l => l.replace(/\[\[|\]\]/g, '').replace(/^\s*(?:[-*•]\s*)?(?:\[[ xX]\]\s*)?(?:\d+[.)]\s*)?/, '').trim()).filter(Boolean).map(l => {
     const m = l.match(/^(.+?)\s*(?::|\s[-–—]\s)\s*(.+)$/); return m ? { w: m[1].trim(), def: m[2].trim() } : { w: l }; });
 }
 function exists(name) { const n = norm(name); return all().find(w => norm(w.w) === n); }
-function newWord(name, def) { const w = { id: newId(), w: name, status: 'raccolta', created: Date.now(), ex: [], cats: ui.cat ? [ui.cat] : [] }; if (def) w.def = def; words.set(w.id, w); return w; }
+function newWord(name, def) { const w = { id: newId(), w: name, status: 'raccolta', created: Date.now(), ex: [], cats: ui.cat ? [ui.cat] : [], cf: {}, ctx: [] }; if (def) w.def = def; words.set(w.id, w); return w; }
 async function restore(text) {
   let data; try { data = JSON.parse(text); } catch (e) { toast('Il testo non è un backup valido'); return; }
   if (!data || !Array.isArray(data.words)) { toast('Il testo non è un backup valido'); return; }
   if (!await dialog({ title: 'Ripristinare ' + data.words.length + ' parole?', text: 'Le parole già presenti con lo stesso identificativo verranno sovrascritte.', ok: 'Ripristina' })) return;
   let n = 0;
   for (const x of data.words) { if (x && typeof x.id === 'string' && /^[\w.~:@+-]{1,100}$/.test(x.id)) { const w = migrate(clean(x)); if (w) { words.set(w.id, w); n++; } } }
+  if (data.meta && Array.isArray(data.meta.fields)) for (const f of data.meta.fields) if (validField(f) && !meta.fields.some(x => x.id === f.id)) meta.fields.push({ id: f.id, name: f.name, type: f.type, back: !!f.back });
   if (data.meta && Array.isArray(data.meta.cats)) meta.cats = [...new Set([...meta.cats, ...data.meta.cats.filter(c => typeof c === 'string')])];
   save(); const r = $('#rest'); if (r) r.value = ''; toast(n + ' parole ripristinate'); renderMore(); render();
 }
@@ -413,14 +477,14 @@ async function exportBackup() {
 
 /* ---------- finestre ---------- */
 let dlgDone = null;
-function dialog({ title, text, input, ok = 'OK', danger }) { return new Promise(res => {
+function dialog({ title, text, input, select, ok = 'OK', danger }) { return new Promise(res => {
   const d = $('#dlg');
-  d.innerHTML = `<div class="dbox" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${input !== undefined ? `<input class="field" id="dlgi" value="${esc(input)}">` : ''}<div class="drow"><button class="btn" data-r="0">Annulla</button><button class="btn ${danger ? 'danger' : 'primary'}" data-r="1">${esc(ok)}</button></div></div>`;
-  d.hidden = false; const i = $('#dlgi'); setTimeout(() => (i || d.querySelector('[data-r="1"]')).focus(), 30);
+  d.innerHTML = `<div class="dbox" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${input !== undefined ? `<input class="field" id="dlgi" value="${esc(input)}">` : ''}${select ? `<select class="field" id="dlgs">${select.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select>` : ''}<div class="drow"><button class="btn" data-r="0">Annulla</button><button class="btn ${danger ? 'danger' : 'primary'}" data-r="1">${esc(ok)}</button></div></div>`;
+  d.hidden = false; const i = $('#dlgi'), sl = $('#dlgs'), val = () => sl ? [i ? i.value : '', sl.value] : (i ? i.value : true); setTimeout(() => (i || d.querySelector('[data-r="1"]')).focus(), 30);
   const done = v => { d.hidden = true; d.onclick = null; d.onkeydown = null; dlgDone = null; res(v); };
   dlgDone = () => done(null);
-  d.onclick = e => { const b = e.target.closest('[data-r]'); if (b) done(b.dataset.r === '1' ? (i ? i.value : true) : null); else if (e.target === d) done(null); };
-  d.onkeydown = e => { if (e.key === 'Escape') done(null); if (e.key === 'Enter' && i) { e.preventDefault(); done(i.value); } };
+  d.onclick = e => { const b = e.target.closest('[data-r]'); if (b) done(b.dataset.r === '1' ? val() : null); else if (e.target === d) done(null); };
+  d.onkeydown = e => { if (e.key === 'Escape') done(null); if (e.key === 'Enter' && i && e.target === i) { e.preventDefault(); done(val()); } };
 }); }
 function closeMore() { $('#more').hidden = true; render(); }
 function endReview() { $('#rev').hidden = true; ui.review = null; ui.tab = 'oggi'; render(); }
@@ -456,7 +520,21 @@ document.addEventListener('click', async e => {
     case 'rmex': if (w) { w.ex = (w.ex || []).filter((_, i) => i !== +b.dataset.i); save(); renderSheet(); } break;
     case 'addlink': if (w) { w.links = [...(w.links && w.links.length ? w.links : ['']), '']; ui.extra.add('links'); renderSheet(); } break;
     case 'rmlink': if (w) { w.links = (w.links || []).filter((_, i) => i !== +b.dataset.i); save(); renderSheet(); } break;
-    case 'addf': { ui.extra.add(b.dataset.f); renderSheet(); const f = b.dataset.f === 'links' ? $('#sheet [data-link]') : $('#sheet #f-' + b.dataset.f); if (f) f.focus(); break; }
+    case 'addf': { ui.extra.add(b.dataset.f); renderSheet(); const k = b.dataset.f, f = k === 'links' ? $('#sheet [data-link]') : k === 'ctx' ? $('#sheet [data-ctx]') : k.startsWith('cf:') ? $('#sheet #cf-' + k.slice(3)) || $('#sheet [data-cfl="' + k.slice(3) + '"]') : $('#sheet #f-' + k); if (f) f.focus(); break; }
+    case 'addctx': if (w) { w.ctx = [...(w.ctx && w.ctx.length ? w.ctx : [{}]), {}]; ui.extra.add('ctx'); renderSheet(); const t = document.querySelectorAll('#sheet [data-ctx][data-k=a]'); t[t.length - 1].focus(); } break;
+    case 'rmctx': if (w) { w.ctx = (w.ctx || []).filter((_, i) => i !== +b.dataset.i); save(); renderSheet(); } break;
+    case 'addcfl': if (w) { const c = b.dataset.c, l = cfList((w.cf || {})[c]); w.cf = { ...(w.cf || {}), [c]: [...(l.length ? l : ['']), ''] }; ui.extra.add('cf:' + c); renderSheet(); const t = document.querySelectorAll('#sheet [data-cfl="' + c + '"]'); t[t.length - 1].focus(); } break;
+    case 'rmcfl': if (w) { const c = b.dataset.c; w.cf = { ...(w.cf || {}), [c]: cfList((w.cf || {})[c]).filter((_, i) => i !== +b.dataset.i) }; save(); renderSheet(); } break;
+    case 'newfield': { const r = await dialog({ title: 'Nuovo campo', text: 'Il nome e il tipo di contenuto.', input: '', select: [['short', 'Testo breve'], ['long', 'Testo lungo'], ['list', 'Elenco di voci']], ok: 'Crea' });
+      if (!r) break; const name = (r[0] || '').trim(); if (!name) break;
+      if (meta.fields.some(f => norm(f.name) === norm(name))) { toast('Esiste già un campo con questo nome'); break; }
+      meta.fields = [...meta.fields, { id: 'f' + newId(), name, type: r[1], back: false }]; save(); renderMore(); toast('Campo «' + name + '» creato'); break; }
+    case 'rnfield': { const f = meta.fields[+b.dataset.i]; if (!f) break; const n = await dialog({ title: 'Rinomina campo', input: f.name, ok: 'Rinomina' }); const v = (n || '').trim();
+      if (!v || v === f.name) break; if (meta.fields.some(x => x !== f && norm(x.name) === norm(v))) { toast('Esiste già'); break; }
+      f.name = v; save(); renderMore(); break; }
+    case 'rmfield': { const f = meta.fields[+b.dataset.i]; if (!f) break;
+      if (!await dialog({ title: 'Eliminare il campo «' + f.name + '»?', text: 'Il campo e quello che contiene verranno tolti da tutte le parole.', ok: 'Elimina', danger: true })) break;
+      meta.fields = meta.fields.filter(x => x !== f); all().forEach(x => { if (x.cf && f.id in x.cf) delete x.cf[f.id]; }); save(); renderMore(); break; }
     case 'tcat': if (w) { const c = b.dataset.c, s = new Set(w.cats || []); s.has(c) ? s.delete(c) : s.add(c); w.cats = [...s]; save(); renderSheet(); } break;
     case 'newcat': { const n = await dialog({ title: 'Nuova categoria', input: '', ok: 'Crea' }); const v = (n || '').trim(); if (!v) break;
       if (!meta.cats.some(c => norm(c) === norm(v))) { meta.cats = [...meta.cats, v]; save(); }
@@ -504,6 +582,9 @@ document.addEventListener('input', e => {
   const w = words.get(ui.open); if (!w) return;
   if (t.dataset.f) { w[t.dataset.f] = t.value; if (t.dataset.f !== 'w' && t.dataset.f !== 'def') ui.extra.add(t.dataset.f); }
   else if (t.dataset.ex !== undefined) { const ex = (w.ex && w.ex.length) ? [...w.ex] : ['']; ex[+t.dataset.ex] = t.value; w.ex = ex; }
+  else if (t.dataset.cf !== undefined) { w.cf = { ...(w.cf || {}), [t.dataset.cf]: t.value }; ui.extra.add('cf:' + t.dataset.cf); }
+  else if (t.dataset.cfl !== undefined) { const c = t.dataset.cfl, l = cfList((w.cf || {})[c]); const a = l.length ? [...l] : ['']; a[+t.dataset.i] = t.value; w.cf = { ...(w.cf || {}), [c]: a }; ui.extra.add('cf:' + c); }
+  else if (t.dataset.ctx !== undefined) { const l = (w.ctx && w.ctx.length) ? w.ctx.map(c => ({ ...c })) : [{}]; l[+t.dataset.ctx][t.dataset.k] = t.value; w.ctx = l; ui.extra.add('ctx'); }
   else if (t.dataset.link !== undefined) { const l = (w.links && w.links.length) ? [...w.links] : ['']; l[+t.dataset.link] = t.value; w.links = l; ui.extra.add('links'); }
   else return;
   save();
